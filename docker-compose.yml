@@ -1,0 +1,63 @@
+# ─── docker-compose.yml ──────────────────────────────────────────────────────
+# Local development stack.
+#
+# Usage:
+#   cp .env.example .env          # fill in your XTB credentials
+#   docker compose up --build
+#
+# Services:
+#   algotrader   – main trading engine (demo account by default)
+#   localstack   – AWS service emulation (Timestream + SNS + Lambda)
+
+services:
+
+  algotrader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: xtb-algotrader:dev
+    container_name: algotrader
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - XTB_ACCOUNT_TYPE=demo
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_DEFAULT_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+    volumes:
+      - ./models/saved:/app/models/saved   # persist trained models
+      - /tmp:/tmp                           # healthcheck file
+    depends_on:
+      localstack:
+        condition: service_healthy
+    networks:
+      - algonet
+
+  localstack:
+    image: localstack/localstack:3.4
+    container_name: localstack
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=sns,sqs,lambda,timestream-write,timestream-query,s3
+      - DEBUG=0
+      - PERSISTENCE=1
+      - LOCALSTACK_VOLUME_DIR=/var/lib/localstack
+    volumes:
+      - localstack_data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - algonet
+
+volumes:
+  localstack_data:
+
+networks:
+  algonet:
+    driver: bridge

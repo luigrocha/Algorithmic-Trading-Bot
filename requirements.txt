@@ -1,0 +1,29 @@
+# XTB Algorithmic Trading Engine — Python Dependencies
+# Install: pip install -r requirements.txt
+
+# ── Core async + WebSocket ────────────────────────────────────────────────
+websockets>=11.0.3
+asyncio-throttle>=1.0.2
+
+# ── Data processing ───────────────────────────────────────────────────────
+pandas>=2.1.0
+numpy>=1.26.0
+pandas-ta>=0.3.14b0          # technical indicator library
+
+# ── Machine learning ──────────────────────────────────────────────────────
+scikit-learn>=1.3.2
+tensorflow>=2.14.0            # LSTM + MultiHeadAttention
+joblib>=1.3.2                 # model serialisation
+
+# ── AWS SDK ───────────────────────────────────────────────────────────────
+boto3>=1.28.0
+botocore>=1.31.0
+
+# ── Configuration ─────────────────────────────────────────────────────────
+python-dotenv>=1.0.0
+
+# ── Utilities ─────────────────────────────────────────────────────────────
+structlog>=23.2.0             # structured logging (optional but recommended)
+
+# ── Backtesting ───────────────────────────────────────────────────────────────
+backtrader>=1.9.78.123        # walk-forward strategy validation

@@ -1,0 +1,91 @@
+{
+  "family": "xtb-algotrader",
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/AlgoTraderTaskRole",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/AlgoTraderExecutionRole",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "1024",
+  "memory": "3072",
+  "containerDefinitions": [
+    {
+      "name": "algotrader",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/xtb-algotrader:latest",
+      "essential": true,
+      "cpu": 1024,
+      "memory": 3072,
+      "environment": [
+        { "name": "XTB_ACCOUNT_TYPE", "value": "real" },
+        { "name": "AWS_DEFAULT_REGION", "value": "us-east-1" },
+        { "name": "TF_CPP_MIN_LOG_LEVEL", "value": "2" },
+        { "name": "PYTHONUNBUFFERED", "value": "1" }
+      ],
+      "secrets": [
+        {
+          "name": "XTB_USER_ID",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:xtb/credentials:user_id::"
+        },
+        {
+          "name": "XTB_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:xtb/credentials:password::"
+        },
+        {
+          "name": "SNS_ALERT_ARN",
+          "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:xtb/config:sns_arn::"
+        }
+      ],
+      "mountPoints": [
+        {
+          "sourceVolume": "model-storage",
+          "containerPath": "/app/models/saved",
+          "readOnly": false
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/xtb-algotrader",
+          "awslogs-region": "us-east-1",
+          "awslogs-stream-prefix": "ecs",
+          "awslogs-create-group": "true"
+        }
+      },
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "test -f /tmp/algotrader.heartbeat && [ $(($(date +%s) - $(stat -c %Y /tmp/algotrader.heartbeat))) -lt 120 ]"
+        ],
+        "interval": 60,
+        "timeout": 10,
+        "retries": 3,
+        "startPeriod": 30
+      },
+      "stopTimeout": 30,
+      "ulimits": [
+        {
+          "name": "nofile",
+          "softLimit": 65536,
+          "hardLimit": 65536
+        }
+      ]
+    }
+  ],
+  "volumes": [
+    {
+      "name": "model-storage",
+      "efsVolumeConfiguration": {
+        "fileSystemId": "fs-XXXXXXXX",
+        "rootDirectory": "/models",
+        "transitEncryption": "ENABLED",
+        "authorizationConfig": {
+          "accessPointId": "fsap-XXXXXXXX",
+          "iam": "ENABLED"
+        }
+      }
+    }
+  ],
+  "tags": [
+    { "key": "Project",     "value": "xtb-algotrader" },
+    { "key": "Environment", "value": "production" },
+    { "key": "ManagedBy",   "value": "terraform" }
+  ]
+}
