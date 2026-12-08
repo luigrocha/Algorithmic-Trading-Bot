@@ -1,0 +1,31 @@
+# Activos del bot. Las especificaciones de contrato de XTB deben verificarse
+# en xStation 5 (Especificación del instrumento) antes de operar en real.
+assets:
+  US100:
+    xtb_symbol: US100
+    data_symbol: QQQ          # proxy: el CFD replica el índice, sin volumen propio fiable
+    proxy: true               # niveles y tamaño se calculan en % y se pasan a puntos con el precio de xStation
+    value_per_point_per_lot: 20.0   # USD por punto y por lote (verificar)
+    min_lot: 0.01
+    lot_step: 0.01
+  NVDA.US:
+    xtb_symbol: NVDA.US
+    data_symbol: NVDA
+    proxy: false
+    value_per_point_per_lot: 1.0    # 1 lote = 1 acción (verificar)
+    min_lot: 1
+    lot_step: 1
+  GOOG.US:
+    xtb_symbol: GOOG.US
+    data_symbol: GOOG
+    proxy: false
+    value_per_point_per_lot: 1.0
+    min_lot: 1
+    lot_step: 1
+
+risk:
+  risk_pct: 0.01            # 1 % por operación
+  max_risk_pct: 0.02        # nunca más del 2 %
+  sl_atr_mult: 2.0          # SL = 2 x ATR
+  min_reward_risk: 2.0      # TP mínimo 1:2
+  signal_valid_minutes: 30
