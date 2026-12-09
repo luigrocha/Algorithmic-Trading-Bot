@@ -41,7 +41,10 @@ pip install -e ".[dev]"          # añade ,s3 para escribir en S3
 cp .env.example .env              # rellena las claves y exporta las variables
 pytest                            # 44 tests
 
-# Descarga 5 años de 15m y deriva 1h/4h (local o s3://bucket/xtb)
+# Sin claves: ~2 años de 1h desde Yahoo Finance (pip install -e ".[yahoo]")
+xtb-signals -v backfill --root data --provider yahoo --base-tf 1h
+
+# Descarga 5 años de 15m de Alpaca y deriva 1h/4h (local o s3://bucket/xtb)
 xtb-signals -v backfill --root data --years 5
 
 # Sin claves todavía: datos sintéticos para probar el circuito (no validan nada)

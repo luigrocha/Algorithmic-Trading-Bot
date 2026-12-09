@@ -40,3 +40,21 @@ def test_demo_signal_rejected_by_risk(tmp_path, capsys):
                      "--capital", "10000", "--journal", str(tmp_path / "j.jsonl")])
     assert code == 2
     assert "xtb_price" in capsys.readouterr().err
+
+
+def test_backfill_hourly_base(tmp_path):
+    from xtb_signals.data import resample_bars
+
+    class HourlyProvider(FakeProvider):
+        def fetch_bars(self, symbol, timeframe, start, end):
+            assert timeframe == "1h"
+            h = resample_bars(self.bars, "1h")
+            return h[(h.index >= start) & (h.index < end)]
+
+    root = str(tmp_path / "data")
+    args = cli.argparse.Namespace(config=None, root=root, years=5, assets=["GOOG.US"], feed="sip",
+                                  provider="yahoo", base_tf="1h")
+    assert cli.backfill(args, provider=HourlyProvider()) == 0
+    store = ParquetStore(root)
+    assert len(store.read("GOOG.US", "1h")) == 70 and len(store.read("GOOG.US", "4h")) == 20
+    assert store.read("GOOG.US", "15m").empty

@@ -30,33 +30,44 @@ log = logging.getLogger("xtb_signals")
 
 def backfill(args, provider=None) -> int:
     assets, _ = load_config(args.config)
+    base_tf = getattr(args, "base_tf", "15m")
     if provider is None:
-        from .data.providers import AlpacaProvider
-        provider = AlpacaProvider(feed=args.feed)
+        if getattr(args, "provider", "alpaca") == "yahoo":
+            from .data.providers import YahooProvider
+            provider = YahooProvider()
+        else:
+            from .data.providers import AlpacaProvider
+            provider = AlpacaProvider(feed=args.feed)
     store = ParquetStore(args.root)
     end = datetime.now(timezone.utc) - timedelta(minutes=20)   # el plan gratuito no da los últimos 15 min
+    if base_tf == "1h":
+        # Yahoo solo sirve 1h de los últimos ~730 días
+        args.years = min(args.years, 1.99)
     status = 0
     names = args.assets or list(assets)
     for name in names:
         spec = assets[name]
-        last = store.last_timestamp(name, "15m")
-        start = (last + pd.Timedelta("15min")).to_pydatetime() if last is not None else end - timedelta(days=365 * args.years)
-        log.info("%s (%s): 15m desde %s", name, spec.data_symbol, start.date())
+        last = store.last_timestamp(name, base_tf)
+        step = pd.Timedelta(base_tf.replace("m", "min"))
+        start = (last + step).to_pydatetime() if last is not None else end - timedelta(days=365 * args.years)
+        log.info("%s (%s): %s desde %s", name, spec.data_symbol, base_tf, start.date())
         chunk_start = start
         while chunk_start < end:
             chunk_end = min(chunk_start + timedelta(days=180), end)
-            bars = provider.fetch_bars(spec.data_symbol, "15m", chunk_start, chunk_end)
-            report = check_bars(bars)
+            bars = provider.fetch_bars(spec.data_symbol, base_tf, chunk_start, chunk_end)
+            report = check_bars(bars, freq=step)
             if not report.ok:
                 log.warning("%s %s..%s: %s", name, chunk_start.date(), chunk_end.date(), "; ".join(report.issues))
-            store.write(name, "15m", bars)
+            store.write(name, base_tf, bars)
             chunk_start = chunk_end
-        session = regular_session(store.read(name, "15m"))
+        session = regular_session(store.read(name, base_tf))
         for tf in ("1h", "4h"):
+            if tf == base_tf:
+                continue
             n = store.write(name, tf, resample_bars(session, tf))
             log.info("%s: %s escrito (%d velas en años tocados)", name, tf, n)
-        final = check_bars(store.read(name, "15m"))
-        print(f"{name}: {final.rows} velas 15m; calidad {'OK' if final.ok else 'con avisos: ' + '; '.join(final.issues)}")
+        final = check_bars(store.read(name, base_tf), freq=step)
+        print(f"{name}: {final.rows} velas {base_tf}; calidad {'OK' if final.ok else 'con avisos: ' + '; '.join(final.issues)}")
         if final.duplicates or final.invalid_ohlc or final.non_positive:
             status = 1
     return status
@@ -192,9 +203,12 @@ def main(argv=None) -> int:
 
     b = sub.add_parser("backfill", help="Descarga histórico de 15m y deriva 1h/4h")
     b.add_argument("--root", default="data", help="Ruta local o s3://bucket/prefijo")
-    b.add_argument("--years", type=int, default=5)
+    b.add_argument("--years", type=float, default=5)
     b.add_argument("--assets", nargs="*")
     b.add_argument("--feed", default="sip", choices=["sip", "iex"])
+    b.add_argument("--provider", default="alpaca", choices=["alpaca", "yahoo"])
+    b.add_argument("--base-tf", default="15m", choices=["15m", "1h"],
+                   help="Temporalidad descargada; con Yahoo usar 1h (15m solo cubre 60 días)")
 
     d = sub.add_parser("demo-signal", help="Dimensiona y envía una señal de prueba")
     d.add_argument("--asset", required=True)
