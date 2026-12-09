@@ -2,18 +2,23 @@
 
   xtb-signals backfill --root data --years 5
   xtb-signals demo-signal --asset NVDA.US --side BUY --price 180 --atr 2.5 --capital 10000
+  xtb-signals synth --root data                     # datos sintéticos para probar sin claves
+  xtb-signals backtest --root data --asset NVDA.US --walk-forward
+  xtb-signals scan --root data --capital 10000 --telegram
 """
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
 from .brokers import SignalOnlyBroker
-from .config import load_config
+from .config import load_config, load_costs
 from .data import ParquetStore, check_bars, resample_bars
 from .data.resample import regular_session
 from .models import Side, Signal
@@ -74,6 +79,111 @@ def demo_signal(args) -> int:
     return 0 if sub.status == "sent" else 1
 
 
+def _load_frame(store: ParquetStore, asset: str, base_tf: str):
+    from .strategy import prepare_frame
+
+    base = store.read(asset, base_tf)
+    if base.empty:
+        raise SystemExit(f"No hay velas de {base_tf} para {asset} en el almacén. Ejecuta backfill o synth.")
+    higher = store.read(asset, "4h")
+    return prepare_frame(base, base_tf, None if higher.empty else higher, "4h")
+
+
+def synth(args) -> int:
+    from .data.synthetic import synthetic_session_bars
+
+    assets, _ = load_config(args.config)
+    store = ParquetStore(args.root)
+    prices = {"US100": 300.0, "NVDA.US": 50.0, "GOOG.US": 90.0}
+    for k, name in enumerate(args.assets or list(assets)):
+        bars = synthetic_session_bars(days=args.days, price=prices.get(name, 100.0), seed=args.seed + k)
+        store.write(name, "15m", bars)
+        for tf in ("1h", "4h"):
+            store.write(name, tf, resample_bars(bars, tf))
+        print(f"{name}: {len(bars)} velas sintéticas de 15m")
+    return 0
+
+
+def _fmt_metrics(m: dict) -> str:
+    keys = [("trades", "Operaciones", "{:d}"), ("win_rate", "Acierto", "{:.1%}"),
+            ("profit_factor", "Profit factor", "{:.2f}"), ("expectancy_r", "Esperanza (R)", "{:+.2f}"),
+            ("sharpe", "Sharpe", "{:.2f}"), ("max_drawdown", "Drawdown máx.", "{:.1%}"),
+            ("total_return", "Rentabilidad", "{:+.1%}"), ("buy_hold_return", "Comprar y mantener", "{:+.1%}")]
+    return "\n".join(f"  {label:<20}{fmt.format(m[k])}" for k, label, fmt in keys if k in m)
+
+
+def backtest(args) -> int:
+    from .backtest import compute_metrics, evaluate_criteria, run_backtest, walk_forward
+    from .backtest.engine import CostModel
+    from .strategy import BaselineParams, baseline_signals
+
+    assets, risk = load_config(args.config)
+    costs = load_costs(args.config).get(args.asset, CostModel())
+    frame = _load_frame(ParquetStore(args.root), args.asset, args.timeframe)
+    if args.walk_forward:
+        wf = walk_forward(frame, train=args.train, test=args.test, holdout=args.holdout, risk=risk, costs=costs,
+                          capital=args.capital)
+        folds, oos = wf["folds"], wf["oos_trades"]
+        print(f"{args.asset} {args.timeframe} · walk-forward: {len(folds)} bloques fuera de muestra "
+              f"(hold-out reservado desde {wf['holdout_start']:%Y-%m-%d})")
+        if not folds.empty:
+            print(folds[["test_start", "trades", "win_rate", "profit_factor", "expectancy_r"]].to_string(index=False))
+        if not oos.empty:
+            wins, losses = oos.loc[oos.pnl > 0, "pnl"].sum(), -oos.loc[oos.pnl < 0, "pnl"].sum()
+            print(f"  Total fuera de muestra: {len(oos)} operaciones, acierto {(oos.pnl > 0).mean():.1%}, "
+                  f"PF {wins / losses if losses else float('inf'):.2f}, esperanza {oos.r_multiple.mean():+.2f} R")
+        return 0
+    params = BaselineParams()
+    res = run_backtest(frame, baseline_signals(frame, params), risk, costs, args.capital)
+    m = compute_metrics(res, frame["close"])
+    crit = evaluate_criteria(m)
+    print(f"{args.asset} {args.timeframe} · baseline · {frame.index[0]:%Y-%m-%d} a {frame.index[-1]:%Y-%m-%d}")
+    print(_fmt_metrics(m))
+    print("  Criterios para pasar a paper: " + ", ".join(f"{k} {'sí' if v else 'no'}" for k, v in crit.items()))
+    if args.trades_csv:
+        res.trades.to_csv(args.trades_csv, index=False)
+    return 0
+
+
+def scan(args) -> int:
+    """Evalúa la última vela cerrada de cada activo y envía las señales nuevas."""
+    from .strategy import BaselineParams, baseline_signals, describe_signal
+
+    assets, risk = load_config(args.config)
+    store = ParquetStore(args.root)
+    state_path = Path(args.state)
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    notifiers = [ConsoleNotifier()] + ([TelegramNotifier()] if args.telegram else [])
+    broker = SignalOnlyBroker(notifiers, args.journal)
+    xtb_prices = dict(kv.split("=") for kv in (args.xtb_price or []))
+    sent = 0
+    for name in args.assets or list(assets):
+        frame = _load_frame(store, name, args.timeframe)
+        sig = baseline_signals(frame, BaselineParams())
+        last_ts = frame.index[-1]
+        side = int(sig["side"].iloc[-1])
+        if side == 0 or state.get(name) == last_ts.isoformat():
+            print(f"{name}: sin señal nueva ({last_ts:%Y-%m-%d %H:%M} UTC)")
+            continue
+        row = frame.iloc[-1]
+        signal = Signal(asset=name, side=Side.BUY if side > 0 else Side.SELL, price=float(row.close),
+                        atr=float(row.atr14), timeframe=args.timeframe,
+                        created_at=datetime.now(timezone.utc),
+                        rationale=describe_signal(row, side, sig["setup"].iloc[-1]))
+        xp = float(xtb_prices[name]) if name in xtb_prices else None
+        try:
+            ticket = build_ticket(signal, assets[name], args.capital, risk, xtb_price=xp)
+        except RiskRejected as exc:
+            print(f"{name}: señal descartada por riesgo: {exc}", file=sys.stderr)
+            continue
+        broker.submit(ticket)
+        state[name] = last_ts.isoformat()
+        sent += 1
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state, indent=2))
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="xtb-signals")
     p.add_argument("--config", default=None)
@@ -100,9 +210,37 @@ def main(argv=None) -> int:
     d.add_argument("--journal", default="journal/signals.jsonl")
     d.add_argument("--telegram", action="store_true")
 
+    sy = sub.add_parser("synth", help="Genera velas sintéticas (sin ventaja) para probar")
+    sy.add_argument("--root", default="data")
+    sy.add_argument("--days", type=int, default=1300)
+    sy.add_argument("--seed", type=int, default=0)
+    sy.add_argument("--assets", nargs="*")
+
+    bt = sub.add_parser("backtest", help="Backtest del baseline con costes de XTB")
+    bt.add_argument("--root", default="data")
+    bt.add_argument("--asset", required=True)
+    bt.add_argument("--timeframe", default="1h", choices=["15m", "1h", "4h"])
+    bt.add_argument("--capital", type=float, default=10_000)
+    bt.add_argument("--walk-forward", action="store_true")
+    bt.add_argument("--train", default="730D")
+    bt.add_argument("--test", default="90D")
+    bt.add_argument("--holdout", default="365D")
+    bt.add_argument("--trades-csv")
+
+    sc = sub.add_parser("scan", help="Busca señales en la última vela cerrada y las envía")
+    sc.add_argument("--root", default="data")
+    sc.add_argument("--timeframe", default="1h", choices=["15m", "1h", "4h"])
+    sc.add_argument("--capital", type=float, required=True)
+    sc.add_argument("--assets", nargs="*")
+    sc.add_argument("--xtb-price", nargs="*", help="Precios de xStation, p. ej. US100=21000")
+    sc.add_argument("--journal", default="journal/signals.jsonl")
+    sc.add_argument("--state", default="journal/scan_state.json")
+    sc.add_argument("--telegram", action="store_true")
+
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
-    return backfill(args) if args.cmd == "backfill" else demo_signal(args)
+    commands = {"backfill": backfill, "demo-signal": demo_signal, "synth": synth, "backtest": backtest, "scan": scan}
+    return commands[args.cmd](args)
 
 
 if __name__ == "__main__":

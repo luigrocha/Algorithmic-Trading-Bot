@@ -29,3 +29,25 @@ risk:
   sl_atr_mult: 2.0          # SL = 2 x ATR
   min_reward_risk: 2.0      # TP mínimo 1:2
   signal_valid_minutes: 30
+
+# Costes para el backtest, en fracción del precio. Estimaciones conservadoras:
+# verificar en la tabla de condiciones de XTB y actualizar.
+costs:
+  US100:
+    spread_pct: 0.0001          # ~2 puntos sobre 21.000
+    commission_pct: 0.0
+    slippage_pct: 0.00005
+    swap_long_pct_night: 0.00022   # ~8 % anual / 365
+    swap_short_pct_night: 0.0
+  NVDA.US:
+    spread_pct: 0.0006
+    commission_pct: 0.0
+    slippage_pct: 0.0001
+    swap_long_pct_night: 0.00022
+    swap_short_pct_night: 0.0
+  GOOG.US:
+    spread_pct: 0.0006
+    commission_pct: 0.0
+    slippage_pct: 0.0001
+    swap_long_pct_night: 0.00022
+    swap_short_pct_night: 0.0

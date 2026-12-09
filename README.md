@@ -1,10 +1,10 @@
-# xtb-signals · Fase 0
+# xtb-signals
 
 Motor de señales para operar **a mano** en XTB (xStation 5). XTB cerró su xAPI el
 14-03-2025, así que el bot no ejecuta órdenes: calcula la operación completa y te la
 envía para que la ejecutes tú. Plan completo: *Plan: Bot de IA para invertir con XTB*.
 
-## Qué incluye la fase 0
+## Fase 0: base
 
 | Pieza | Dónde | Qué hace |
 | --- | --- | --- |
@@ -17,6 +17,20 @@ envía para que la ejecutes tú. Plan completo: *Plan: Bot de IA para invertir c
 | Calidad | `data/quality.py` | Duplicados, OHLC incoherente, huecos de sesión, saltos de precio (splits sin ajustar) |
 | CLI | `cli.py` | `backfill` y `demo-signal` |
 
+## Fase 1: baseline y backtesting
+
+| Pieza | Dónde | Qué hace |
+| --- | --- | --- |
+| Indicadores | `features/indicators.py` | EMA 20/50/200 y alineación, RSI 14, MACD 12/26/9, Bollinger 20/2 (%B, ancho), ATR 14 (y z-score), volumen relativo; unión 4h por hora de cierre, sin look-ahead |
+| Estrategia baseline | `strategy/baseline.py` | Continuación de tendencia (retroceso a EMA20) y reversión a la media (vuelta dentro de Bollinger), filtradas por tendencia de 4h y volatilidad |
+| Motor de backtest | `backtest/engine.py` | Entrada en la apertura siguiente, SL 2×ATR, TP 1:2, trailing desde 1:1, gaps, spread, deslizamiento, swap nocturno, circuit breaker tras 3 pérdidas |
+| Métricas y criterios | `backtest/metrics.py` | PF, Sharpe, drawdown, acierto, esperanza en R, comparación con comprar y mantener; criterios del plan para pasar a paper |
+| Walk-forward | `backtest/walkforward.py` | Rejilla de parámetros en 2 años, prueba en 3 meses, avanza; reserva 12 meses de hold-out |
+| Escaneo | `cli.py scan` | Evalúa la última vela cerrada y envía la señal una sola vez por vela |
+
+Los costes de `config/assets.yaml` (sección `costs`) son estimaciones conservadoras: hay que
+contrastarlos con las condiciones de XTB.
+
 US100 se calcula sobre **QQQ** como proxy. Los niveles se trasladan en porcentaje al
 precio de US100 en xStation, que hay que indicar con `--xtb-price`.
 
@@ -25,10 +39,20 @@ precio de US100 en xStation, que hay que indicar con `--xtb-price`.
 ```bash
 pip install -e ".[dev]"          # añade ,s3 para escribir en S3
 cp .env.example .env              # rellena las claves y exporta las variables
-pytest                            # 24 tests
+pytest                            # 44 tests
 
 # Descarga 5 años de 15m y deriva 1h/4h (local o s3://bucket/xtb)
 xtb-signals -v backfill --root data --years 5
+
+# Sin claves todavía: datos sintéticos para probar el circuito (no validan nada)
+xtb-signals synth --root data
+
+# Backtest del baseline y walk-forward
+xtb-signals backtest --root data --asset NVDA.US
+xtb-signals backtest --root data --asset NVDA.US --walk-forward
+
+# Buscar señales en la última vela y enviarlas (p. ej. cada hora con cron o EventBridge)
+xtb-signals scan --root data --capital 10000 --xtb-price US100=21000 --telegram
 
 # Señal de prueba con tu capital
 xtb-signals demo-signal --asset NVDA.US --side BUY --price 180 --atr 2.5 --capital 10000
@@ -39,5 +63,6 @@ xtb-signals demo-signal --asset US100 --side SELL --price 520 --atr 3 --capital 
 
 - Verifica en xStation (Especificación del instrumento) el valor por punto y el lote
   mínimo de US100, NVDA.US y GOOG.US y ajústalos en `config/assets.yaml`.
-- Las señales de `demo-signal` son manuales: el modelo llega en las fases 1 y 2.
+- El baseline solo pasa a paper si cumple los criterios del plan con datos reales y fuera
+  de muestra. Los resultados con datos sintéticos no significan nada.
 - El código anterior basado en xAPI está en `legacy/` (ver `legacy/NOTA.md`).
