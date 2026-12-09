@@ -30,24 +30,30 @@ risk:
   min_reward_risk: 2.0      # TP mínimo 1:2
   signal_valid_minutes: 30
 
-# Costes para el backtest, en fracción del precio. Estimaciones conservadoras:
-# verificar en la tabla de condiciones de XTB y actualizar.
+# Costes para el backtest, en fracción del precio. spread_pct es el diferencial TOTAL
+# (el motor cobra la mitad al entrar y la mitad al salir). Fuentes, 9-12-2026:
+# - US100: documento ex-ante de costes de XTB (spread 1,25 puntos; financiación
+#   larga -0,021278 %/día, corta +0,000944 %/día).
+# - Acciones CFD: ficha de NVDA.US en xtb.com, "markup incluido en el precio 0,30 %",
+#   comisión 0. Se asume, por prudencia, 0,30 % en cada lado (0,60 % total).
+#   La financiación de acciones de EE. UU. no está publicada: se usa la de US100.
+# Verificar en xStation y actualizar.
 costs:
   US100:
-    spread_pct: 0.0001          # ~2 puntos sobre 21.000
+    spread_pct: 0.00006         # 1,25 puntos sobre ~21.000
     commission_pct: 0.0
     slippage_pct: 0.00005
-    swap_long_pct_night: 0.00022   # ~8 % anual / 365
-    swap_short_pct_night: 0.0
+    swap_long_pct_night: 0.00021278
+    swap_short_pct_night: -0.00000944   # negativo = abono
   NVDA.US:
-    spread_pct: 0.0006
+    spread_pct: 0.006
     commission_pct: 0.0
     slippage_pct: 0.0001
-    swap_long_pct_night: 0.00022
+    swap_long_pct_night: 0.00021278
     swap_short_pct_night: 0.0
   GOOG.US:
-    spread_pct: 0.0006
+    spread_pct: 0.006
     commission_pct: 0.0
     slippage_pct: 0.0001
-    swap_long_pct_night: 0.00022
+    swap_long_pct_night: 0.00021278
     swap_short_pct_night: 0.0
