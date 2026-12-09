@@ -106,3 +106,20 @@ def test_alpaca_paginates_and_normalises():
     assert params["timeframe"] == "15Min" and params["adjustment"] == "all" and params["page_token"] == "abc"
     assert params["start"] == "2024-03-04T00:00:00Z"
     assert headers["APCA-API-KEY-ID"] == "K"
+
+
+def test_yahoo_provider_normalises_frame():
+    from xtb_signals.data.providers import YahooProvider
+
+    calls = {}
+
+    def fake_download(symbol, **kw):
+        calls.update(kw, symbol=symbol)
+        idx = pd.DatetimeIndex(["2024-03-04 09:30", "2024-03-04 10:30"], tz="America/New_York", name="Datetime")
+        cols = pd.MultiIndex.from_product([["Open", "High", "Low", "Close", "Volume"], [symbol]])
+        return pd.DataFrame([[1, 2, 0.5, 1.5, 10], [1.5, 2, 1, 1.8, 20]], index=idx, columns=cols)
+
+    df = YahooProvider(download=fake_download).fetch_bars("NVDA", "1h", datetime(2024, 3, 1), datetime(2024, 3, 5))
+    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+    assert str(df.index.tz) == "UTC" and df.index[0] == pd.Timestamp("2024-03-04 14:30", tz="UTC")
+    assert calls["interval"] == "1h" and calls["auto_adjust"] is True and calls["symbol"] == "NVDA"
