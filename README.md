@@ -47,7 +47,12 @@ precio de US100 en xStation, que hay que indicar con `--xtb-price`.
 pip install -e ".[dev,ml]"
 xtb-signals ml-backtest --root data --asset US100 --timeframe 4h
 xtb-signals overlay --root data --asset NVDA.US --cost 0.005   # 0,5 % de conversión de divisa
+xtb-signals timing-scan --root data --capital 10000 --telegram  # señal diaria; avisa solo si cambia
 ```
+
+La señal diaria corre sola con `.github/workflows/timing-signals.yml` (lunes a viernes, 21:45 UTC).
+Necesita los secretos `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY`, `TELEGRAM_BOT_TOKEN` y
+`TELEGRAM_CHAT_ID`, y opcionalmente la variable `TIMING_CAPITAL` (USD del overlay, 10000 por defecto).
 
 Resultado con datos de Alpaca 2016-2026: el filtro LightGBM **no** supera al baseline
 (PF fuera de muestra 0,64-1,09 en las 4 variantes probadas). El overlay de timing mejora

@@ -1,0 +1,37 @@
+# Señal diaria del overlay de timing (NVDA.US y GOOG.US en acciones al contado).
+# Corre de lunes a viernes tras el cierre de NASDAQ y avisa por Telegram solo si
+# cambia el peso objetivo; los viernes envía además un resumen.
+# Secretos: ALPACA_API_KEY_ID, ALPACA_API_SECRET_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
+# Variable opcional: TIMING_CAPITAL (USD asignados al overlay; por defecto 10000).
+name: timing-signals
+on:
+  schedule:
+    - cron: "45 21 * * 1-5"   # 16:45 ET en invierno, 17:45 ET en verano
+  workflow_dispatch:
+    inputs:
+      always:
+        description: "Enviar resumen aunque no haya cambios"
+        type: boolean
+        default: true
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+      ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e .
+      - name: Descargar 3 años de velas
+        run: xtb-signals backfill --root data --years 3 --assets NVDA.US GOOG.US
+      - name: Calcular y enviar la señal
+        run: |
+          FLAGS="--telegram"
+          if [ "$(date -u +%u)" = "5" ] || [ "${{ inputs.always }}" = "true" ]; then FLAGS="$FLAGS --always"; fi
+          xtb-signals timing-scan --root data --capital "${{ vars.TIMING_CAPITAL || 10000 }}" $FLAGS

@@ -205,6 +205,33 @@ def overlay(args) -> int:
     return 0
 
 
+def timing_scan(args) -> int:
+    """Señal diaria del overlay de timing (NVDA/GOOG en acciones). Avisa solo si cambia el peso."""
+    from .overlay import OverlayParams, completed_sessions, daily_bars, format_timing, timing_signal
+
+    names = args.assets or ["NVDA.US", "GOOG.US"]
+    store = ParquetStore(args.root)
+    notifiers = [ConsoleNotifier()] + ([TelegramNotifier()] if args.telegram else [])
+    params = OverlayParams(args.base, args.tactical)
+    messages, status = [], 0
+    for name in names:
+        bars = store.read(name, "1h")
+        if bars.empty:
+            print(f"{name}: no hay velas de 1h. Ejecuta backfill.", file=sys.stderr)
+            status = 1
+            continue
+        sig = timing_signal(completed_sessions(daily_bars(bars)), name, args.capital / len(names), params)
+        if sig.changed or args.always:
+            messages.append(format_timing(sig))
+        else:
+            print(f"{name}: sin cambios ({sig.weight:.0%}, cierre {sig.date:%Y-%m-%d})")
+    if messages:
+        text = "\n\n".join(messages)
+        for n in notifiers:
+            n.send(text)
+    return status
+
+
 def scan(args) -> int:
     """Evalúa la última vela cerrada de cada activo y envía las señales nuevas."""
     from .strategy import BaselineParams, baseline_signals, describe_signal
@@ -318,10 +345,20 @@ def main(argv=None) -> int:
     ov.add_argument("--cost", type=float, default=0.0, help="Coste por unidad de rotación, p. ej. 0.005 = conversión de divisa")
     ov.add_argument("--swap", type=float, default=0.0, help="Swap por noche si se usa CFD")
 
+    ts = sub.add_parser("timing-scan", help="Señal diaria de timing para acciones (avisa si cambia el peso)")
+    ts.add_argument("--root", default="data")
+    ts.add_argument("--capital", type=float, required=True, help="USD asignados al overlay, repartidos a partes iguales")
+    ts.add_argument("--assets", nargs="*")
+    ts.add_argument("--base", type=float, default=0.5)
+    ts.add_argument("--tactical", type=float, default=0.5)
+    ts.add_argument("--always", action="store_true", help="Enviar el resumen aunque no haya cambios")
+    ts.add_argument("--telegram", action="store_true")
+
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
     commands = {"backfill": backfill, "demo-signal": demo_signal, "synth": synth, "backtest": backtest, "scan": scan,
-                "ml-backtest": ml_backtest, "overlay": overlay}
+                "ml-backtest": ml_backtest, "overlay": overlay,
+                "timing-scan": timing_scan}
     return commands[args.cmd](args)
 
 
