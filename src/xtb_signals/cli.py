@@ -5,6 +5,8 @@
   xtb-signals synth --root data                     # datos sintéticos para probar sin claves
   xtb-signals backtest --root data --asset NVDA.US --walk-forward
   xtb-signals scan --root data --capital 10000 --telegram
+  xtb-signals ml-backtest --root data --asset US100 --timeframe 4h      # fase 2: filtro LightGBM
+  xtb-signals overlay --root data --asset NVDA.US                       # fase 2: timing sobre posición base
 """
 from __future__ import annotations
 
@@ -156,6 +158,80 @@ def backtest(args) -> int:
     return 0
 
 
+def ml_backtest(args) -> int:
+    from .backtest.engine import CostModel
+    from .ml import MLFilterParams, walk_forward_ml
+    from .ml.filter import oos_equity_metrics
+
+    assets, risk = load_config(args.config)
+    costs = load_costs(args.config).get(args.asset, CostModel())
+    frame = _load_frame(ParquetStore(args.root), args.asset, args.timeframe)
+    wf = walk_forward_ml(frame, train=args.train, test=args.test, holdout=args.holdout, risk=risk, costs=costs,
+                         capital=args.capital, params=MLFilterParams(horizon=args.horizon))
+    folds = wf["folds"]
+    print(f"{args.asset} {args.timeframe} · filtro LightGBM · {len(folds)} bloques, hold-out desde {wf['holdout_start']:%Y-%m-%d}")
+    if not folds.empty:
+        print(folds[["test_start", "val_auc", "accepted", "trades", "pnl"]].round(3).to_string(index=False))
+        m = oos_equity_metrics(wf["oos_trades"], frame, folds.test_start.iloc[0], wf["holdout_start"], args.capital)
+        print("Fuera de muestra (walk-forward):")
+        print(_fmt_metrics(m))
+    print("Hold-out:")
+    print(_fmt_metrics(wf["holdout"]["metrics"]))
+    return 0
+
+
+def overlay(args) -> int:
+    from .overlay import OverlayParams, daily_bars, overlay_metrics, run_overlay, trend_weights
+
+    bars = ParquetStore(args.root).read(args.asset, "1h")
+    if bars.empty:
+        raise SystemExit(f"No hay velas de 1h para {args.asset}. Ejecuta backfill.")
+    d = daily_bars(bars)
+    p = OverlayParams(args.base, args.tactical, args.cost, args.swap)
+    start = d.index[min(200, len(d) - 1)]
+    rows = {
+        "Comprar y mantener": run_overlay(d, pd.Series(1.0, index=d.index), OverlayParams(1, 0, args.cost, args.swap)),
+        f"Overlay {p.base:.0%}+{p.tactical:.0%}": run_overlay(d, trend_weights(d, p), p),
+    }
+    print(f"{args.asset} · timing diario desde {start:%Y-%m-%d} (coste por rotación {args.cost:.2%})")
+    for name, res in rows.items():
+        r = res.loc[start:].copy()
+        r["equity"] = (1 + r["ret"]).cumprod()
+        m = overlay_metrics(r)
+        print(f"  {name:<20} CAGR {m['cagr']:+.1%} · Sharpe {m['sharpe']:.2f} · DD {m['max_drawdown']:.1%} · "
+              f"peso medio {m['avg_weight']:.0%} · cambios/año {m['switches_per_year']:.1f}")
+    w = trend_weights(d, p)
+    print(f"  Peso objetivo para mañana: {w.iloc[-1]:.0%} (cierre {d.index[-1]:%Y-%m-%d})")
+    return 0
+
+
+def timing_scan(args) -> int:
+    """Señal diaria del overlay de timing (NVDA/GOOG en acciones). Avisa solo si cambia el peso."""
+    from .overlay import OverlayParams, completed_sessions, daily_bars, format_timing, timing_signal
+
+    names = args.assets or ["NVDA.US", "GOOG.US"]
+    store = ParquetStore(args.root)
+    notifiers = [ConsoleNotifier()] + ([TelegramNotifier()] if args.telegram else [])
+    params = OverlayParams(args.base, args.tactical)
+    messages, status = [], 0
+    for name in names:
+        bars = store.read(name, "1h")
+        if bars.empty:
+            print(f"{name}: no hay velas de 1h. Ejecuta backfill.", file=sys.stderr)
+            status = 1
+            continue
+        sig = timing_signal(completed_sessions(daily_bars(bars)), name, args.capital / len(names), params)
+        if sig.changed or args.always:
+            messages.append(format_timing(sig))
+        else:
+            print(f"{name}: sin cambios ({sig.weight:.0%}, cierre {sig.date:%Y-%m-%d})")
+    if messages:
+        text = "\n\n".join(messages)
+        for n in notifiers:
+            n.send(text)
+    return status
+
+
 def scan(args) -> int:
     """Evalúa la última vela cerrada de cada activo y envía las señales nuevas."""
     from .strategy import BaselineParams, baseline_signals, describe_signal
@@ -251,9 +327,38 @@ def main(argv=None) -> int:
     sc.add_argument("--state", default="journal/scan_state.json")
     sc.add_argument("--telegram", action="store_true")
 
+    ml = sub.add_parser("ml-backtest", help="Walk-forward del filtro LightGBM (fase 2)")
+    ml.add_argument("--root", default="data")
+    ml.add_argument("--asset", required=True)
+    ml.add_argument("--timeframe", default="4h", choices=["1h", "4h"])
+    ml.add_argument("--capital", type=float, default=10_000)
+    ml.add_argument("--train", default="1095D")
+    ml.add_argument("--test", default="182D")
+    ml.add_argument("--holdout", default="365D")
+    ml.add_argument("--horizon", type=int, default=30, help="Velas para resolver la etiqueta")
+
+    ov = sub.add_parser("overlay", help="Timing diario sobre posición base en acciones (fase 2)")
+    ov.add_argument("--root", default="data")
+    ov.add_argument("--asset", required=True)
+    ov.add_argument("--base", type=float, default=0.5)
+    ov.add_argument("--tactical", type=float, default=0.5)
+    ov.add_argument("--cost", type=float, default=0.0, help="Coste por unidad de rotación, p. ej. 0.005 = conversión de divisa")
+    ov.add_argument("--swap", type=float, default=0.0, help="Swap por noche si se usa CFD")
+
+    ts = sub.add_parser("timing-scan", help="Señal diaria de timing para acciones (avisa si cambia el peso)")
+    ts.add_argument("--root", default="data")
+    ts.add_argument("--capital", type=float, required=True, help="USD asignados al overlay, repartidos a partes iguales")
+    ts.add_argument("--assets", nargs="*")
+    ts.add_argument("--base", type=float, default=0.5)
+    ts.add_argument("--tactical", type=float, default=0.5)
+    ts.add_argument("--always", action="store_true", help="Enviar el resumen aunque no haya cambios")
+    ts.add_argument("--telegram", action="store_true")
+
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
-    commands = {"backfill": backfill, "demo-signal": demo_signal, "synth": synth, "backtest": backtest, "scan": scan}
+    commands = {"backfill": backfill, "demo-signal": demo_signal, "synth": synth, "backtest": backtest, "scan": scan,
+                "ml-backtest": ml_backtest, "overlay": overlay,
+                "timing-scan": timing_scan}
     return commands[args.cmd](args)
 
 

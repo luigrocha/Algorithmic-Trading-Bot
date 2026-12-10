@@ -34,6 +34,31 @@ contrastarlos con las condiciones de XTB.
 US100 se calcula sobre **QQQ** como proxy. Los niveles se trasladan en porcentaje al
 precio de US100 en xStation, que hay que indicar con `--xtb-price`.
 
+## Fase 2: filtro LightGBM y timing sobre posición base
+
+| Pieza | Dónde | Qué hace |
+| --- | --- | --- |
+| Etiquetas | `ml/labels.py` | Triple barrera con las reglas del motor (SL 2×ATR, TP 1:2, horizonte en velas; si una vela toca ambos, cuenta el SL) |
+| Candidatos y features | `ml/dataset.py` | Candidato en cada vela con tendencia EMA50/200 confirmada en 4h; 26 features adimensionales orientadas al lado |
+| Filtro LightGBM | `ml/filter.py` | Walk-forward (3 años / 6 meses / hold-out 1 año) con purga de etiquetas; umbral elegido en validación interna por esperanza en R; no opera el bloque si el AUC de validación < 0,52 |
+| Timing sobre posición base | `overlay/timing.py` | Acciones al contado: 50 % fijo + 50 % táctico cuando cierre > EMA200 y EMA50 > EMA200 (diario), ejecución en la apertura siguiente |
+
+```bash
+pip install -e ".[dev,ml]"
+xtb-signals ml-backtest --root data --asset US100 --timeframe 4h
+xtb-signals overlay --root data --asset NVDA.US --cost 0.005   # 0,5 % de conversión de divisa
+xtb-signals timing-scan --root data --capital 10000 --telegram  # señal diaria; avisa solo si cambia
+```
+
+La señal diaria corre sola con `.github/workflows/timing-signals.yml` (lunes a viernes, 21:45 UTC).
+Necesita los secretos `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY`, `TELEGRAM_BOT_TOKEN` y
+`TELEGRAM_CHAT_ID`, y opcionalmente la variable `TIMING_CAPITAL` (USD del overlay, 10000 por defecto).
+
+Resultado con datos de Alpaca 2016-2026: el filtro LightGBM **no** supera al baseline
+(PF fuera de muestra 0,64-1,09 en las 4 variantes probadas). El overlay de timing mejora
+el Sharpe y el drawdown frente a comprar y mantener en NVDA, GOOG y QQQ con acciones al
+contado, pero no con CFD (el swap diario se come la ventaja).
+
 ## Uso
 
 ```bash
